@@ -36,7 +36,7 @@ Names that this EIP does not define have their meaning from EIP-8141 and the EIP
 | Name | Value |
 | --- | --- |
 | `KEY_CODE_PREFIX` | TBD, 3 bytes, starting with `0xef` |
-| `CONFIGURE` | `7`, a frame mode |
+| `CONFIGURE` | TBD, a frame mode |
 | `SET_KEY_CODE_SELECTOR` | `0x04` |
 
 ### Key code
@@ -191,7 +191,7 @@ The mode needs no approval scope or signing hash of its own. A signature covers 
 
 The set-key-code operation always takes the complete contents of the code, so the frame data that the user signs shows the resulting account in full.
 
-The mode number is provisional. Other drafts that extend EIP-8141 already use 4, 5, 6 and 8: [EIP-7906](./eip-7906.md), [EIP-8209](./eip-8209.md), [EIP-8288](./eip-8288.md) and [EIP-8425](./eip-8425.md).
+The mode number is left open until it is coordinated with other drafts that add frame modes to EIP-8141: [EIP-7906](./eip-7906.md), [EIP-8209](./eip-8209.md), [EIP-8288](./eip-8288.md) and [EIP-8425](./eip-8425.md).
 
 ### What `CONFIGURE` does not prevent
 
@@ -237,7 +237,7 @@ The `CREATE2` address commits to the initcode, and so to `execution`, `verifier`
 
 This EIP requires a hard fork. It does not change existing accounts until they install key code.
 
-A frame transaction with a frame of mode `7` was invalid before. EIP-8141 advises code that inspects other frames before it approves to reject modes that it does not recognize. Code that follows this advice rejects `CONFIGURE` frames until it is updated.
+A frame transaction with a `CONFIGURE` frame was invalid before. EIP-8141 advises code that inspects other frames before it approves to reject modes that it does not recognize. Code that follows this advice rejects `CONFIGURE` frames until it is updated.
 
 Tools that recognize a delegated account by a 23-byte indicator do not recognize key code. The address of the execution code is at the same offset, bytes 3 to 22.
 
