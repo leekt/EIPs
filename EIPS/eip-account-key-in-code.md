@@ -7,12 +7,12 @@ status: Draft
 type: Standards Track
 category: Core
 created: 2026-12-28
-requires: 3541, 7702, 7851, 7928, 8037, 8038, 8141, 8298, 8565
+requires: 2780, 2929, 3541, 6780, 7702, 7851, 7928, 8037, 8038, 8141, 8565
 ---
 
 ## Abstract
 
-This EIP separates how an account is authenticated from what it executes. It adds one account code format, `KEY_CODE_PREFIX || execution || verifier || key`, and one frame mode, `CONFIGURE`, for [EIP-8141](./eip-8141.md) transactions. The default code authenticates an account that holds the format against the `verifier` and `key` in its code, without reading storage. Calls to the account, and its `SENDER` and `DEFAULT` frames, run the code of `execution`. Once an account holds the format, only a `CONFIGURE` frame in the account's own transaction can change it. Execution code cannot.
+This EIP separates how an account is authenticated from what it executes. It adds one account code format, `KEY_CODE_PREFIX || execution || verifier || key`, and one frame mode, `CONFIGURE`, for [EIP-8141](./eip-8141.md) transactions. The default code authenticates an account that holds the format against the `verifier` and `key` in its code, without reading storage. Calls to the account, and its `SENDER` and `DEFAULT` frames, run the code of `execution`. Once an account holds the format, only a `CONFIGURE` frame in the account's own transaction can change it. No code that the EVM executes can.
 
 ## Motivation
 
@@ -74,9 +74,11 @@ A `VERIFY` frame whose resolved target holds key code executes the default code.
 
 ### Execution
 
-If `execution` is not the zero address, a `SENDER` or `DEFAULT` frame whose resolved target holds key code, and any message call to such an account, executes the code of `execution` as [EIP-7702](./eip-7702.md) specifies for an account whose code is `0xef0100 || execution`. This covers access charges, precompiles, and an `execution` whose code is itself a delegation indicator. An `execution` that holds key code is not followed either, and is treated as such a delegation indicator.
+If `execution` is not the zero address, a `SENDER` or `DEFAULT` frame whose resolved target holds key code, and any message call to such an account, executes the code of `execution` as [EIP-7702](./eip-7702.md) specifies for an account whose code is `0xef0100 || execution`. This covers access charges, precompiles, and an `execution` whose code is itself a delegation indicator. An `execution` that holds key code is not followed either, and is treated as such a delegation indicator. The same holds for an EIP-7702 or [EIP-7851](./eip-7851.md) delegation to an account that holds key code. For the runtime charges of [EIP-2780](./eip-2780.md), a transaction recipient with such key code is a delegated account.
 
-If `execution` is the zero address, a `SENDER` or `DEFAULT` frame executes the default code, and a message call executes empty code.
+If `execution` is the zero address, a `SENDER` or `DEFAULT` frame executes the default code, and a message call executes empty code. The zero address is not accessed: no delegation access is charged for it, including under EIP-2780, and it is added neither to `accessed_addresses` ([EIP-2929](./eip-2929.md)) nor to the block access list.
+
+Execution code cannot approve execution for its account. The `APPROVE` instruction halts exceptionally if the current account holds key code and `scope` includes `APPROVE_EXECUTION`. This does not affect the approval that the default code makes in a `VERIFY` frame.
 
 ### `CONFIGURE` frames
 
@@ -91,9 +93,11 @@ if frame.mode == CONFIGURE:
     assert len(frame.data) >= 1
 ```
 
-As for every mode other than `SENDER`, `frame.value` is zero. The resolved target is `tx.sender`, and its access is charged at frame entry as for any frame.
+As for every mode other than `SENDER`, `frame.value` is zero. The resolved target is `tx.sender`.
 
-`sender_approved` must be `true` when a `CONFIGURE` frame executes. If it is not, the transaction is invalid. The frame is then evaluated in place of the dispatch on the code of the resolved target:
+`sender_approved` must be `true` when a `CONFIGURE` frame starts. If it is not, the transaction is invalid. This check comes before any gas of the frame is charged, so the frame's gas limits do not affect the result. It does not apply to a frame that is skipped as part of a failed atomic batch.
+
+The access to `tx.sender` is then charged at frame entry as for any frame, and the frame is evaluated in place of the dispatch on the code of the resolved target:
 
 1. If `tx.sender` has code, is not a keyed account and does not hold key code, revert.
 2. If `frame.data[0] == SET_KEY_CODE_SELECTOR`, perform the [set-key-code operation](#set-key-code-operation).
@@ -102,7 +106,7 @@ As for every mode other than `SENDER`, `frame.value` is zero. The resolved targe
 
 A frame that reverts or halts exceptionally does not make the transaction invalid.
 
-A later EIP MAY add operations. Each MUST require that the transaction proves the current key of `tx.sender`, MUST change only state that belongs to `tx.sender`, and MUST NOT run EVM code.
+A later EIP MAY add operations. Each MUST require that the transaction proves the current key of `tx.sender`, MUST change only state that belongs to `tx.sender`, and MUST NOT run EVM code. An operation of a `CONFIGURE` frame MUST NOT be reachable from EVM code.
 
 ### Set-key-code operation
 
@@ -116,13 +120,15 @@ A later EIP MAY add operations. Each MUST require that the transaction proves th
 6. Charge `ACCOUNT_WRITE + 6 * ceil(len(new_code) / 32)` from `gas_left` and `len(new_code) * CPSB` from `state_gas_left`. `ACCOUNT_WRITE` is the parameter of [EIP-8038](./eip-8038.md).
 7. Set the code of `tx.sender` to `new_code`.
 
-The frame then ends successfully, with no return data and no logs. A failed check in steps 1 to 3 reverts. A charge that its pool cannot cover halts the frame exceptionally. The operation changes neither the sender's nonce nor the approval context. The write is an ordinary state change of the frame, and [EIP-7928](./eip-7928.md) records it as a code change of `tx.sender`. Neither `execution` nor `verifier` is accessed, and neither is added to `accessed_addresses` or to the block access list.
+The frame then ends successfully, with no return data and no logs. A failed check in steps 1 to 3 reverts. A charge that its pool cannot cover halts the frame exceptionally, including a charge for reading the current key of a keyed account from storage. Those reads are charged and recorded as in the set-key operation of EIP-8141. The operation changes neither the sender's nonce nor the approval context. The write is an ordinary state change of the frame, and [EIP-7928](./eip-7928.md) records it as it records any other code change of `tx.sender`, which excludes a write that leaves the code as it was. Neither `execution` nor `verifier` is accessed, and neither is added to `accessed_addresses` or to the block access list.
 
 The same operation installs key code, replaces the key, and replaces `execution`. When the key does not change, one claim satisfies steps 2 and 3.
 
 ### Operations in `SENDER` frames
 
-For a `tx.sender` that holds key code, the set-key and set-delegate operations of EIP-8141 revert in a `SENDER` frame. The vouch operation applies unchanged when the frame executes the default code, which is the case if `execution` is the zero address. Other execution code can use the `VOUCH` instruction of [EIP-8565](./eip-8565.md).
+If `tx.sender` holds key code whose `execution` is not the zero address, a `SENDER` frame that targets it runs the code of `execution`, whatever `frame.data` contains. No operation of the default code is reached.
+
+If `execution` is the zero address, the frame executes the default code. The set-key and set-delegate operations of EIP-8141 then revert, and the vouch operation applies unchanged. Execution code can use the `VOUCH` instruction of [EIP-8565](./eip-8565.md).
 
 For any other sender, the operations in `SENDER` frames are unchanged.
 
@@ -132,7 +138,9 @@ For any other sender, the operations in `SENDER` frames are unchanged.
 
 ### Other ways to change code
 
-`SETCODEFROM` of [EIP-8298](./eip-8298.md) MUST halt exceptionally if the current account holds key code. Key code starts with `0xef`, so it is already not a valid source.
+`SELFDESTRUCT` executed by an account that holds key code behaves as [EIP-6780](./eip-6780.md) specifies for an account that was not created in the same transaction: it transfers the balance and does not delete the account. An account that holds key code at the end of a transaction is not deleted.
+
+If `SETCODEFROM` of [EIP-8298](./eip-8298.md) is active, it MUST halt exceptionally if the current account holds key code, before it charges `SETCODEFROM_SOURCE_GAS`. Key code starts with `0xef`, so it is already not a valid source.
 
 The following already hold under the referenced EIPs and MUST remain so:
 
@@ -140,9 +148,9 @@ The following already hold under the referenced EIPs and MUST remain so:
 - `SETSELFDELEGATE` of [EIP-7851](./eip-7851.md) halts exceptionally when the current account holds key code.
 - A transaction of any type other than a frame transaction is invalid if its sender holds key code.
 
-A later EIP that adds another way to replace account code MUST NOT let execution code replace key code.
+A later EIP that adds another way to replace account code MUST NOT let execution code replace or remove key code.
 
-Together, these rules give the following property: a transaction changes the key code of at most one existing account, its sender, and only if it contains a `CONFIGURE` frame.
+Together, these rules give the following property: once an account holds key code, only a `CONFIGURE` frame in a transaction of that account can replace or remove it. No instruction can, in any call context.
 
 ### Public mempool
 
@@ -167,7 +175,11 @@ Putting the key in the code moves its cost from every transaction to the transac
 
 The values are the sum of execution gas and state gas, calculated from the specifications and not measured on a client. The last three rows do not include the authentication of the transaction itself, so storage reads in them are warm.
 
-Setup saves 137,422 gas. After that, one key replacement costs as much extra as about 28 transactions save, and one replacement of the execution code as much as about 30. The format therefore suits an account that keeps its key and execution code for many transactions. An account that changes its execution code often is better served by the key in storage.
+Setup saves 137,422 gas. After that, one key replacement costs as much extra as about 28 transactions save, and one replacement of the execution code as much as about 30.
+
+These figures compare standard gas. They do not apply to a transaction that pays the calldata floor instead. EIP-8141 gives a floor of about 290,000 gas for a simple leanSPHINCS transfer, which is above its standard cost, so the 4,200 gas saved does not lower the fee of that transfer.
+
+The format therefore suits an account that keeps its key and execution code for many transactions. An account that changes its execution code often is better served by the key in storage.
 
 ### Full charge on replacement
 
@@ -181,7 +193,9 @@ The code holds one key, because the default code tests one key. Thresholds and m
 
 ### A frame mode for changes
 
-A change could instead be a call that the account makes to itself or to a system contract. Execution code can make such a call too, and a node would have to execute a transaction to learn whether it changes an account. A separate mode has three effects:
+A change could instead be a `SENDER` frame, either to the account itself or to a reserved address such as `DEFAULT_ACCOUNT`. A `SENDER` frame is a call from the account, and execution code makes calls from the account too. The two look the same to the target: same caller, same address, same data. Such a design is safe only through a rule that the reserved address acts for a top-level frame and not for a call, and each client has to apply that exception correctly.
+
+This EIP does not give calls that meaning at all. Execution and configuration use different modes, so there is no exception to maintain. This has three effects:
 
 - **It is out of reach of execution code.** A frame mode is a field of the transaction. No instruction can produce one.
 - **It is visible.** Nodes, wallets and hardware signers can see from the transaction alone that it may change the sender's authentication, and which contents it would write.
@@ -205,7 +219,7 @@ A keystore contract such as [EIP-8571](./eip-8571.md) lets an account hold sever
 
 ### Relation to application code for keyed accounts
 
-Pull request 13041 of the EIPs repository proposes an indicator that gives a keyed account execution code and keeps its key in storage. Both proposals separate authentication from execution. They differ in where the key is held and in how the account is changed: that proposal uses `SENDER` frames to `DEFAULT_ACCOUNT`, and this one uses `CONFIGURE` frames. The two can be combined into one proposal, with key code as a variant of the account format.
+Pull request 13041 of the EIPs repository proposes an indicator that gives a keyed account execution code and keeps its key in storage. Both proposals separate authentication from execution. They differ in where the key is held and in how the account is changed: that proposal uses `SENDER` frames to `DEFAULT_ACCOUNT`, and this one uses `CONFIGURE` frames. In that proposal, `SSTORE` in the execution code can also write the slots that hold the key. Here it cannot. The two can be combined into one proposal, with key code as a variant of the account format.
 
 ### Prefix
 
@@ -231,7 +245,7 @@ An account can be created with key code through the factory of [EIP-7997](./eip-
 0x60 || L || 0x8060093d393df3 || key_code
 ```
 
-The `CREATE2` address commits to the initcode, and so to `execution`, `verifier` and `key`. With a 40-byte key, creating the account takes 310,590 state gas, which fits `MAX_VERIFY_STATE_GAS`. The first transaction of the account can therefore use the public mempool.
+The `CREATE2` address commits to the initcode, and so to `execution`, `verifier` and `key`. With a 40-byte key, creating the account takes 126,990 state gas if the address already exists, for example because it holds a balance, and 310,590 otherwise. Both fit `MAX_VERIFY_STATE_GAS`. The first transaction of the account can therefore use the public mempool.
 
 ## Backwards Compatibility
 
@@ -243,7 +257,7 @@ Tools that recognize a delegated account by a 23-byte indicator do not recognize
 
 With [EIP-8151](./eip-8151.md), `ecRecover` returns empty output for an account with key code unless the account has vouched for the signature, as for a keyed account.
 
-An account with an EIP-7702 delegation runs its delegate in its own frames. It has to clear the delegation before it can install key code.
+An account with an EIP-7702 delegation runs its delegate in its own frames. It has to clear the delegation before it can install key code. An account with an ECDSA-disabled delegation to a wallet has to return to the default code first, with `SETSELFDELEGATE`.
 
 ## Test Cases
 
@@ -257,14 +271,19 @@ An account with an EIP-7702 delegation runs its delegate in its own frames. It h
 | Set-key-code with `DEFAULT_ACCOUNT` as `execution` | Reverts |
 | Set-key-code from a sender whose `execution` is not zero | Code is replaced, `execution` does not run |
 | `CONFIGURE` frame with a target, a value, an approval scope or empty data | Transaction is invalid |
-| `CONFIGURE` frame before the sender has approved execution | Transaction is invalid |
+| `CONFIGURE` frame before the sender has approved execution, with any gas limit | Transaction is invalid |
 | `CONFIGURE` frame with an unknown selector | Reverts |
 | `CONFIGURE` frame from a sender with an EIP-7702 delegation or other contract code | Reverts |
 | `CONFIGURE` set-delegate from a sender with key code | Code is `0xef0101 \|\| delegate` |
 | `SENDER` frame with set-key or set-delegate data to a sender with key code and zero `execution` | Reverts |
 | `CONFIGURE` frame in an atomic batch whose later frame fails | Code is unchanged |
 | Transaction that calls many accounts with key code | No key code changes |
-| `SETSELFDELEGATE` or `SETCODEFROM` in the execution code | Exceptional halt, code is unchanged |
+| `SETSELFDELEGATE`, or `SETCODEFROM` if active, in the execution code | Exceptional halt, code is unchanged |
+| Execution code calls `tx.sender` or `DEFAULT_ACCOUNT` with set-key-code data | An ordinary call, code is unchanged |
+| `SELFDESTRUCT` in the execution code, in the transaction that created the account | Balance is transferred, code is unchanged |
+| `DEFAULT` frame in which the execution code uses `APPROVE` with `APPROVE_EXECUTION` | Exceptional halt, no approval |
+| `SENDER` frame with set-key data to a sender with key code and non-zero `execution` | `execution` runs with that data, code is unchanged |
+| Plain ETH transfer to an account with key code and zero `execution` | No delegation access is charged |
 | EIP-7702 authorization by the former ECDSA key | Skipped |
 | Creation that returns key code of 75 or 107 bytes | Code is deposited |
 | Creation that returns prefixed code of 74 or 108 bytes | Creation fails |
@@ -275,7 +294,11 @@ An account with an EIP-7702 delegation runs its delegate in its own frames. It h
 
 Execution code runs in the account's context. It can move every asset of the account, and it can spend the balance that pays for the account's transactions. Users should treat its installation with the care they give an EIP-7702 delegation.
 
-It cannot change the key or the account's code: `SSTORE` does not reach them, and `SETSELFDELEGATE` and `SETCODEFROM` halt. A `CONFIGURE` frame does not run execution code. The holder of the key can therefore always replace faulty execution code, as long as the account can pay for the transaction or a sponsor pays for it.
+It cannot change the key or the account's code: `SSTORE` does not reach them, `SETSELFDELEGATE` and `SETCODEFROM` halt, and `SELFDESTRUCT` does not delete the account. It cannot approve execution for the account either. A `CONFIGURE` frame does not run execution code, so faulty execution code cannot block its own replacement from inside that transaction. It can still delay the replacement beforehand, by spending the balance or by incrementing the nonce, as described in [What `CONFIGURE` does not prevent](#what-configure-does-not-prevent). A sponsor can pay if the balance is gone, but such a transaction is not eligible for the public mempool.
+
+### Initialization
+
+The set-key-code operation does not call `execution`. If execution code needs an initializing call that anyone could make first, the wallet should place the `CONFIGURE` frame and the `SENDER` frame with that call in one atomic batch.
 
 ### Recovery
 
